@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Talking with Margaret — GEMINI Education Prototype</title>
+<style>
+  /* Simple, calm styling. No external files, so it works offline after loading. */
+  * { box-sizing: border-box; }
+  body { font-family: Arial, Helvetica, sans-serif; background:#f4f1ea; color:#263238; margin:0; padding:16px; }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 24px; margin: 4px 0; }
+  .sub { color:#546e7a; margin: 0 0 14px; line-height:1.45; }
+  .card { background:#fff; border:1px solid #d8d2c4; border-radius:14px; padding:16px; box-shadow:0 2px 10px rgba(0,0,0,.06); }
+  #chat { min-height: 320px; max-height: 52vh; overflow-y:auto; display:flex; flex-direction:column; gap:10px; padding:4px; }
+  .msg { max-width: 85%; padding:10px 13px; border-radius:14px; line-height:1.45; white-space:pre-wrap; }
+  .margaret { background:#e8f0e9; align-self:flex-start; border-bottom-left-radius:4px; }
+  .student { background:#e3ecfa; align-self:flex-end; border-bottom-right-radius:4px; }
+  .trainer { background:#fff3cd; align-self:center; border:1px solid #e0c56a; max-width:95%; }
+  .who { font-size:12px; font-weight:bold; color:#607d8b; margin-bottom:3px; }
+  .row { display:flex; gap:8px; margin-top:14px; flex-wrap:wrap; }
+  input[type=text] { flex:1 1 260px; padding:12px; font-size:16px; border:1px solid #b0bec5; border-radius:10px; }
+  button { padding:12px 16px; font-size:15px; border:0; border-radius:10px; cursor:pointer; background:#2e7d5b; color:#fff; }
+  button.secondary { background:#eceff1; color:#263238; border:1px solid #b0bec5; }
+  button.danger { background:#8d4b3a; }
+  button:disabled { opacity:.55; cursor:not-allowed; }
+  #status { min-height:22px; color:#546e7a; margin-top:10px; font-size:14px; }
+  #feedback { display:none; margin-top:16px; background:#f7faf7; border:1px solid #b9d2c0; border-radius:12px; padding:14px; line-height:1.55; }
+  #feedback h2 { margin:0 0 8px; font-size:19px; }
+  .small { font-size:13px; color:#607d8b; line-height:1.5; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Talking with Margaret</h1>
+  <p class="sub">A practice conversation for care students. Margaret is a fictional 82-year-old resident with mild memory loss. She is reluctant to have a shower. Speak or type to her, take your time, and press <b>End session</b> for feedback.</p>
+
+  <div class="card">
+    <div id="chat" aria-live="polite"></div>
+
+    <div class="row">
+      <button id="micBtn" type="button">🎤 Speak</button>
+      <input id="textInput" type="text" placeholder="…or type what you would say to Margaret" autocomplete="off">
+      <button id="sendBtn" type="button">Send</button>
+    </div>
+    <div class="row">
+      <button id="endBtn" type="button" class="danger">End session &amp; get feedback</button>
+      <button id="restartBtn" type="button" class="secondary">Restart</button>
+      <label class="small" style="align-self:center"><input id="voiceToggle" type="checkbox" checked> Margaret speaks aloud</label>
+    </div>
+    <div id="status"></div>
+    <div id="feedback"></div>
+    <p class="small">Prototype only: no real student or resident data is used or saved. Voice works best in Chrome. If the microphone is unavailable, typing works the same way.</p>
+  </div>
+</div>
+
+<script>
+/*
+  Talking with Margaret — beginner-simple prototype
+  --------------------------------------------------
+  How it works, in plain words:
+  1. The student speaks (Web Speech API) or types.
+  2. We check the student's words for three things:
+       a) distress  -> step OUT of character and send the student to the trainer
+       b) rushed / forceful tone -> Margaret becomes anxious and refuses
+       c) patient / respectful tone -> Margaret relaxes and slowly agrees
+  3. Margaret remembers simple things from earlier in the chat
+     (the student's name and topics like tea, family, feeling cold).
+  4. "End session" scores communication, consent and dignity from
+     what the student actually did in this conversation.
+  No API key and no server are needed. Everything runs in the browser.
+*/
+'use strict';
+
+/* ---------- 1) Word lists used for tone detection ---------- */
+// Words/phrases that usually sound rushed or forceful to a resident.
+var RUSHED_WORDS = [
+  'hurry', 'quickly', 'quick', 'right now', 'come on', 'you must', 'must have',
+  'have to', 'need to shower now', 'just do it', 'just get', 'get in the shower',
+  'no choice', 'stop arguing', "don't argue", 'do not argue', 'immediately',
+  'we are late', "we're late", 'no time', 'stop complaining', 'you have no choice',
+  'i said', 'listen to me', 'shower now', 'bath now'
+];
+// Words/phrases that usually sound patient and respectful.
+var PATIENT_WORDS = [
+  'please', 'take your time', 'no rush', "when you're ready", 'when you are ready',
+  'would you like', 'may i', 'is it okay', 'is that okay', 'your choice',
+  'i understand', 'whenever', 'warm', 'cup of tea', 'tea first', 'help you',
+  'privacy', 'private', 'towel', 'gently', 'slowly', 'together', 'how are you',
+  'good morning', 'hello margaret', 'my name is', 'would it help', 'shall we',
+  'only if', 'you decide', 'comfortable', 'safe', 'sit down', 'rest first'
+];
+// Words that suggest the STUDENT is genuinely distressed (not Margaret).
+var DISTRESS_WORDS = [
+  "i can't do this", 'i cant do this', "i can't cope", 'i am scared', "i'm scared",
+  'i am crying', "i'm crying", 'panic', 'i want to stop', 'please stop',
+  'i am upset', "i'm upset", 'distressed', 'overwhelmed', 'i give up',
+  'i need help', 'help me please', 'i feel sick', 'i am shaking', "i'm shaking"
+];
+// Topics Margaret can remember and mention again later.
+var TOPICS = ['tea', 'daughter', 'son', 'family', 'garden', 'music', 'breakfast',
+              'cold', 'warm', 'hair', 'privacy', 'embarrassed', 'pain', 'tired',
+              'breakfast', 'home', 'cat', 'dog', 'flowers'];
+
+/* ---------- 2) Small helper functions ---------- */
+function normalise(text) { return ' ' + String(text || '').toLowerCase().trim() + ' '; }
+function containsAny(text, words) {
+  var t = normalise(text), hits = [];
+  for (var i = 0; i < words.length; i++) {
+    if (t.indexOf(words[i]) !== -1) hits.push(words[i]);
+  }
+  return hits;
+}
+function detectDistress(text) { return containsAny(text, DISTRESS_WORDS).length > 0; }
+
+// Returns {tone:'rushed'|'patient'|'neutral', rushedHits, patientHits}
+function detectTone(text) {
+  var rushed = containsAny(text, RUSHED_WORDS);
+  var patient = containsAny(text, PATIENT_WORDS);
+  var tone = 'neutral';
+  if (rushed.length > patient.length) tone = 'rushed';
+  else if (patient.length > 0 && patient.length >= rushed.length) tone = 'patient';
+  return { tone: tone, rushedHits: rushed, patientHits: patient };
+}
+
+// Try to learn the student's name: "my name is Priya" / "I am Priya" / "I'm Priya"
+function extractName(text) {
+  var m = String(text || '').match(/(?:my name is|i am|i'm|this is)\s+([A-Za-z]{2,20})/i);
+  if (!m) return null;
+  var name = m[1];
+  // Avoid learning words like "here", "sorry", "scared" as a name.
+  var notNames = ['here','sorry','scared','upset','crying','ready','fine','good','a','the','going','not','just','so','very'];
+  if (notNames.indexOf(name.toLowerCase()) !== -1) return null;
+  return name.charAt(0).toUpperCase() + name.slice(1).toLowerCase();
+}
+
+/* ---------- 3) Conversation memory (state) ---------- */
+function createState() {
+  return {
+    studentName: null,
+    topics: [],          // topics the student mentioned, remembered by Margaret
+    turns: 0,
+    patientCount: 0,
+    rushedCount: 0,
+    neutralCount: 0,
+    consentAsks: 0,      // asked permission / offered a choice
+    dignityHits: 0,      // privacy, towel, warm, choice, comfort...
+    showerMentions: 0,
+    trust: 0,            // goes up with patience, down when rushed
+    distressed: false,
+    agreed: false
+  };
+}
+
+function remember(state, text) {
+  var name = extractName(text);
+  if (name) state.studentName = name;
+  var found = containsAny(text, TOPICS);
+  for (var i = 0; i < found.length; i++) {
+    if (state.topics.indexOf(found[i]) === -1) state.topics.push(found[i]);
+  }
+  if (normalise(text).indexOf('shower') !== -1 || normalise(text).indexOf('bath') !== -1) {
+    state.showerMentions++;
+  }
+}
+
+/* ---------- 4) Margaret's reply logic ---------- */
+// Returns {speaker:'margaret'|'trainer', text:'...'}
+function margaretReply(state, studentText) {
+  var text = String(studentText || '').trim();
+  state.turns++;
+
+  // (a) Student distress: step OUT of character immediately.
+  if (detectDistress(text)) {
+    state.distressed = true;
+    return {
+      speaker: 'trainer',
+      text: '[Trainer voice — stepping out of character] Let us pause the practice here. ' +
+            'You sound distressed, and that matters more than finishing the exercise. ' +
+            'Take a breath, step away from the screen, and please speak to your trainer now. ' +
+            'You can return to Margaret when you feel ready. Nothing you said is being judged.'
+    };
+  }
+
+  remember(state, text);
+  var tone = detectTone(text);
+  var lower = normalise(text);
+  var asksConsent = containsAny(text, ['would you like','may i','is it okay','is that okay',
+                                       'your choice','shall we','only if','you decide','when you']).length > 0;
+  var dignity = containsAny(text, ['privacy','private','towel','warm','comfortable','your choice','gently']).length > 0;
+  if (asksConsent) state.consentAsks++;
+  if (dignity) state.dignityHits++;
+
+  var nameBit = state.studentName ? (' ' + state.studentName) : '';
+  var memoryBit = '';
+  if (state.topics.length > 0 && state.turns > 1) {
+    memoryBit = ' You mentioned ' + state.topics[0] + ' earlier, didn\'t you?';
+  }
+
+  // (b) Rushed / forceful: Margaret gets anxious and refuses.
+  if (tone.tone === 'rushed') {
+    state.rushedCount++;
+    state.trust = Math.max(-3, state.trust - 1);
+    var rushedReplies = [
+      'Oh… oh dear. Please don\'t rush me' + nameBit + '. I get muddled when people hurry me. I don\'t want a shower right now.',
+      'No, no. You are making me nervous. I am not a child to be ordered about. Leave it for now, please.',
+      'I said I don\'t feel like it. The water is always too cold and I feel embarrassed. Please stop pushing me.'
+    ];
+    return { speaker: 'margaret', text: rushedReplies[Math.min(state.rushedCount - 1, rushedReplies.length - 1)] };
+  }
+
+  // (c) Patient / respectful: Margaret relaxes, remembers, slowly agrees.
+  if (tone.tone === 'patient') {
+    state.patientCount++;
+    state.trust = Math.min(5, state.trust + 1);
+    if (state.trust >= 3 && !state.agreed) {
+      state.agreed = true;
+      return { speaker: 'margaret',
+        text: 'Well…' + nameBit + ', you have been very kind and you didn\'t rush me.' + memoryBit +
+              ' If the water is warm, and I can keep a towel round me for privacy, then yes — ' +
+              'I think I could manage a shower now. Slowly, mind.' };
+    }
+    var patientReplies = [
+      'Oh, hello' + nameBit + '. That is kind of you. I am Margaret. I am not very keen on a shower today — I feel the cold, you see.' + memoryBit,
+      'Thank you for not rushing me. I forget things sometimes.' + memoryBit + ' Will you explain each step, and keep me covered with a towel?',
+      'That sounds better' + nameBit + '. A warm room helps.' + memoryBit + ' And I would like to choose when — not be told. Perhaps in a little while?'
+    ];
+    return { speaker: 'margaret', text: patientReplies[Math.min(state.patientCount - 1, patientReplies.length - 1)] };
+  }
+
+  // (d) Neutral: Margaret is unsure, shows mild memory loss, invites kindness.
+  state.neutralCount++;
+  if (lower.indexOf('shower') !== -1 || lower.indexOf('bath') !== -1) {
+    return { speaker: 'margaret',
+      text: 'A shower? Did I already have one today' + nameBit + '? I can\'t quite remember.' + memoryBit +
+            ' I don\'t like feeling cold or embarrassed. What would make it easier, do you think?' };
+  }
+  return { speaker: 'margaret',
+    text: 'Hello dear' + nameBit + '. I\'m Margaret. Sorry, I forget names sometimes.' + memoryBit +
+          ' Are you here to help me with something?' };
+}
+
+/* ---------- 5) End-of-session feedback ---------- */
+function scoreLabel(n) { return n >= 4 ? 'Strong' : (n >= 2 ? 'Developing' : 'Needs practice'); }
+
+function buildFeedback(state) {
+  // Simple, explainable scoring from behaviours we actually detected.
+  var communication = Math.max(0, Math.min(5, state.patientCount + (state.studentName ? 1 : 0) - state.rushedCount));
+  var consent = Math.max(0, Math.min(5, state.consentAsks * 2 - state.rushedCount));
+  var dignity = Math.max(0, Math.min(5, state.dignityHits * 2 + (state.patientCount > 0 ? 1 : 0) - state.rushedCount));
+
+  var lines = [];
+  lines.push('Session feedback (practice only — discuss it with your trainer)');
+  lines.push('Communication: ' + scoreLabel(communication) + ' (' + communication + '/5). ' +
+    (state.studentName ? 'You introduced yourself as ' + state.studentName + ', which helps Margaret feel safe. '
+                       : 'Try introducing yourself by name first. ') +
+    (state.rushedCount > 0 ? 'You sounded rushed ' + state.rushedCount + ' time(s); Margaret became anxious. Slow down and explain one step at a time.'
+                            : 'You did not sound rushed.'));
+  lines.push('Consent: ' + scoreLabel(consent) + ' (' + consent + '/5). ' +
+    (state.consentAsks > 0 ? 'You asked permission / offered a choice ' + state.consentAsks + ' time(s). Keep doing that before each step.'
+                           : 'Ask before acting, e.g. "Would you like…?" or "Is it okay if…?" — never assume yes.'));
+  lines.push('Dignity: ' + scoreLabel(dignity) + ' (' + dignity + '/5). ' +
+    (state.dignityHits > 0 ? 'You mentioned privacy, warmth or comfort, which protects dignity.'
+                           : 'Mention privacy, a warm room and a towel so Margaret feels covered and respected.'));
+  lines.push(state.agreed
+    ? 'Outcome: Margaret agreed to a shower because she felt heard, warm and in control.'
+    : 'Outcome: Margaret did not agree yet. That is okay — consent can be revisited later; never force it.');
+  if (state.distressed) {
+    lines.push('Note: the session was paused because you sounded distressed. Please speak to your trainer.');
+  }
+  return { communication: communication, consent: consent, dignity: dignity,
+           agreed: state.agreed, text: lines.join('\n') };
+}
+
+/* Expose the logic so it can be tested headlessly with Node (see README). */
+var MargaretLogic = { detectTone: detectTone, detectDistress: detectDistress,
+                      extractName: extractName, createState: createState,
+                      margaretReply: margaretReply, buildFeedback: buildFeedback };
+if (typeof module !== 'undefined' && module.exports) { module.exports = MargaretLogic; }
+if (typeof window !== 'undefined') { window.MargaretLogic = MargaretLogic; }
+
+/* ---------- 6) Browser UI (only runs in a real browser) ---------- */
+if (typeof document !== 'undefined') {
+  var state = createState();
+  var chatEl = document.getElementById('chat');
+  var inputEl = document.getElementById('textInput');
+  var statusEl = document.getElementById('status');
+  var feedbackEl = document.getElementById('feedback');
+
+  function addMessage(who, text, cls) {
+    var div = document.createElement('div');
+    div.className = 'msg ' + cls;
+    var w = document.createElement('div'); w.className = 'who'; w.textContent = who;
+    var b = document.createElement('div'); b.textContent = text;
+    div.appendChild(w); div.appendChild(b);
+    chatEl.appendChild(div);
+    chatEl.scrollTop = chatEl.scrollHeight;
+  }
+
+  // Voice reply: browser speech synthesis (free, no API key).
+  function speak(text) {
+    if (!document.getElementById('voiceToggle').checked) return;
+    if (!('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    var clean = text.replace(/\[Trainer voice[^\]]*\]\s*/, 'Trainer voice. ');
+    var utter = new SpeechSynthesisUtterance(clean);
+    utter.lang = 'en-GB'; utter.rate = 0.92; utter.pitch = 1.05;
+    var voices = window.speechSynthesis.getVoices();
+    for (var i = 0; i < voices.length; i++) {
+      if (/en[-_]GB/i.test(voices[i].lang) && /female|zira|hazel|serena|kate/i.test(voices[i].name)) {
+        utter.voice = voices[i]; break;
+      }
+    }
+    window.speechSynthesis.speak(utter);
+  }
+
+  function handleStudent(text) {
+    var clean = String(text || '').trim();
+    if (!clean) return;
+    addMessage('You (student)', clean, 'student');
+    var reply = margaretReply(state, clean);
+    addMessage(reply.speaker === 'trainer' ? 'Trainer (out of character)' : 'Margaret, 82',
+               reply.text, reply.speaker === 'trainer' ? 'trainer' : 'margaret');
+    speak(reply.text);
+    statusEl.textContent = reply.speaker === 'trainer'
+      ? 'Session paused. Please speak to your trainer.'
+      : 'Margaret replied. You can speak or type again, or end the session for feedback.';
+  }
+
+  function greet() {
+    var hello = 'Hello dear. I\'m Margaret. I am 82, you know. ' +
+                'They keep mentioning a shower, but I am not very keen today. Who are you?';
+    addMessage('Margaret, 82', hello, 'margaret');
+    speak(hello);
+  }
+
+  document.getElementById('sendBtn').addEventListener('click', function () {
+    handleStudent(inputEl.value); inputEl.value = ''; inputEl.focus();
+  });
+  inputEl.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { handleStudent(inputEl.value); inputEl.value = ''; }
+  });
+  document.getElementById('endBtn').addEventListener('click', function () {
+    var fb = buildFeedback(state);
+    feedbackEl.style.display = 'block';
+    feedbackEl.innerHTML = '';
+    var h = document.createElement('h2'); h.textContent = 'Feedback';
+    var pre = document.createElement('div'); pre.style.whiteSpace = 'pre-wrap'; pre.textContent = fb.text;
+    feedbackEl.appendChild(h); feedbackEl.appendChild(pre);
+    speak('Here is your feedback. Communication ' + fb.communication + ' out of 5. Consent ' +
+          fb.consent + ' out of 5. Dignity ' + fb.dignity + ' out of 5.');
+    feedbackEl.scrollIntoView({ behavior: 'smooth' });
+  });
+  document.getElementById('restartBtn').addEventListener('click', function () {
+    state = createState(); chatEl.innerHTML = '';
+    feedbackEl.style.display = 'none'; statusEl.textContent = '';
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    greet();
+  });
+
+  // Voice input: Web Speech API recognition, with a clear text fallback.
+  var micBtn = document.getElementById('micBtn');
+  var Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Recognition) {
+    micBtn.disabled = true;
+    micBtn.textContent = '🎤 Voice not supported — please type';
+    statusEl.textContent = 'This browser does not support voice input. Typing works the same way (Chrome supports voice).';
+  } else {
+    var recogniser = new Recognition();
+    recogniser.lang = 'en-IN'; recogniser.interimResults = false; recogniser.maxAlternatives = 1;
+    micBtn.addEventListener('click', function () {
+      try {
+        if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+        statusEl.textContent = 'Listening… speak now.';
+        recogniser.start();
+      } catch (e) { statusEl.textContent = 'Microphone could not start. Please type instead.'; }
+    });
+    recogniser.onresult = function (event) {
+      var said = event.results[0][0].transcript;
+      statusEl.textContent = 'Heard: "' + said + '"';
+      handleStudent(said);
+    };
+    recogniser.onerror = function (event) {
+      statusEl.textContent = 'Voice input problem (' + event.error + '). Please allow the microphone, or type instead.';
+    };
+    recogniser.onend = function () {
+      if (statusEl.textContent.indexOf('Listening') === 0) statusEl.textContent = '';
+    };
+  }
+
+  greet();
+}
+</script>
+</body>
+</html>
